@@ -48,6 +48,11 @@
 	reg = <0 0x47400000 0 0x1000>, <0 0x47400040 0 0x40>;
 };
 
+&gpio2 {
+        bootph-all;
+        bootph-pre-ram;
+};
+
 &lpuart1 {
 	bootph-pre-ram;
 };

@@ -185,7 +185,10 @@ void var_eeprom_print_prod_info(struct var_eeprom *ep)
 	else
 		printf("\nPart number: VSM-MX93-%.*s\n", (int)sizeof(ep->partnum), ep->partnum);
 #else /* CONFIG_TARGET_IMX95_VAR_DART */
-	printf("\nPart number: VSM-DT95-%.*s\n", (int)sizeof(ep->partnum), ep->partnum);
+	if (of_machine_is_compatible("variscite,imx95-var-smarc"))
+		printf("\nPart number: VSM-SC95-%.*s\n", (int)sizeof(ep->partnum), ep->partnum);
+	else
+		printf("\nPart number: VSM-DT95-%.*s\n", (int)sizeof(ep->partnum), ep->partnum);
 #endif
 
 	printf("Assembly: AS%.*s\n", (int)sizeof(ep->assembly), (char *)ep->assembly);
@@ -486,6 +489,8 @@ void var_carrier_eeprom_get_revision(struct var_carrier_eeprom *ep,
 	} else { /* Default values if EEPROM can't be read */
 		if (som_type == VAR_DART)
 			snprintf(rev, size, "%s", "sonata");
+		else if (som_type == VAR_SMARC)
+			snprintf(rev, size, "%s", "echo");
 		else
 			snprintf(rev, size, "%s", "symphony");
 	}
@@ -524,6 +529,8 @@ int var_carrier_eeprom_get_name(struct var_carrier_eeprom *ep,
 		strcpy(name, "symphony");
 	else if (!strcmp(name, "sonata"))
 		strcpy(name, "sonata");
+	else if (!strcmp(name, "echo"))
+		strcpy(name, "echo");
 
 	return len;
 }

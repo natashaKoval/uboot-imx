@@ -12,6 +12,7 @@
 
 #define VAR_SOM_EEPROM_MAGIC	0x4D58 /* == HEX("MX") */
 #define VAR_DART_EEPROM_MAGIC	0x4454 /* == HEX("DT") */
+#define VAR_SMARC_EEPROM_MAGIC	0x5343 /* == HEX("SC") */
 
 #define VAR_SOM_EEPROM_I2C_ADDR	0x52
 
@@ -37,6 +38,7 @@ enum som_storage {
 enum som_type {
 	VAR_SOM,
 	VAR_DART,
+	VAR_SMARC,
 };
 
 /* Number of DRAM adjustment tables */
@@ -77,11 +79,15 @@ struct __packed var_carrier_eeprom
 
 static inline int var_eeprom_is_valid(struct var_eeprom *ep)
 {
-	if ((htons(ep->magic) != VAR_SOM_EEPROM_MAGIC) &&
-	    (htons(ep->magic) != VAR_DART_EEPROM_MAGIC)) {
-		printf("Invalid EEPROM magic 0x%hx\n", htons(ep->magic));
+	u16 magic = htons(ep->magic);
+
+	if (magic != VAR_SOM_EEPROM_MAGIC &&
+	    magic != VAR_DART_EEPROM_MAGIC &&
+	    magic != VAR_SMARC_EEPROM_MAGIC) {
+		printf("Invalid EEPROM magic 0x%hx\n", magic);
 		return 0;
 	}
+
 	return 1;
 }
 

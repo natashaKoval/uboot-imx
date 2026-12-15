@@ -22,6 +22,11 @@
 #include <dm/uclass.h>
 #include <dm/uclass-internal.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dm.h>
+#include <scmi_agent.h>
+#include <scmi_protocols.h>
+#include <asm-generic/gpio.h>
+#include "imx95_var_dart.h"
 
 #include "../common/imx9_eeprom.h"
 #include "../common/extcon-ptn5150.h"
@@ -33,7 +38,9 @@ extern int board_fix_fdt_fuse(void *fdt);
 static void board_sm_cfg_info(void);
 
 /* Carrier board EEPROM */
-#define CARRIER_EEPROM_I2C_NAME		"i2c@42530000"
+#define CARRIER_EEPROM_I2C_NAME \
+	(of_machine_is_compatible("variscite,imx95-var-smarc") ? \
+	 "i2c@426e0000" : "i2c@42530000")
 #define CARRIER_EEPROM_ADDR		0x54
 
 static struct var_eeprom eeprom = {0};
@@ -58,6 +65,79 @@ struct efi_capsule_update_info update_info = {
 	.images = fw_images,
 };
 #endif /* EFI_HAVE_CAPSULE_SUPPORT */
+
+#ifdef CONFIG_SPL_BUILD
+#define PINCTRL_TYPE_MUX         192
+#define PINCTRL_TYPE_CONFIG      193
+#define PINCTRL_NUM_CFGS_SHIFT   2
+
+#define SOM_TYPE_DETECT_PAD_CTRL 0x31e
+
+static int board_scmi_gpio_pinconf_set(u32 mux_ofs, u32 mux_mode, u32 config_val)
+{
+	struct udevice *dev;
+	struct scmi_msg msg;
+	struct scmi_pinctrl_config_set_out out;
+	struct scmi_pinctrl_config_set_in in = {
+		.identifier = mux_ofs / 4,
+		.function_id = 0xFFFFFFFF,
+		.attributes = (2 << PINCTRL_NUM_CFGS_SHIFT),
+		.configs = {
+			{ .type = PINCTRL_TYPE_MUX,    .val = mux_mode },
+			{ .type = PINCTRL_TYPE_CONFIG, .val = config_val },
+		},
+	};
+	int ret;
+
+	ret = uclass_get_device_by_name(UCLASS_PINCTRL, "protocol@19", &dev);
+	if (ret)
+		return ret;
+
+	msg = SCMI_MSG_IN(SCMI_PROTOCOL_ID_PINCTRL,
+			  SCMI_MSG_PINCTRL_CONFIG_SET, in, out);
+
+	ret = devm_scmi_process_msg(dev, &msg);
+	if (ret)
+		return ret;
+
+	return scmi_to_linux_errno(out.status);
+}
+
+enum var_imx95_som_type var_detect_som_type(void)
+{
+	static enum var_imx95_som_type some_type = SOM_TYPE_UNKNOWN;
+	struct gpio_desc desc;
+	int ret, val;
+
+	if (some_type != SOM_TYPE_UNKNOWN)
+		return some_type;
+
+	/* SW_MUX_CTL_PAD_GPIO_IO27 at offset 0x7C, MUX_MODE = 0 for GPIO2_IO27 */
+	ret = board_scmi_gpio_pinconf_set(0x7C, 0, SOM_TYPE_DETECT_PAD_CTRL);
+	if (ret) {
+		printf("%s: SCMI pinconf failed for GPIO_IO27 ret = %d\n", __func__, ret);
+		return SOM_TYPE_UNKNOWN;
+	}
+
+	ret = dm_gpio_lookup_name("GPIO2_27", &desc);
+	if (ret) {
+		printf("%s: lookup GPIO2_27 failed ret = %d\n", __func__, ret);
+		return SOM_TYPE_UNKNOWN;
+	}
+
+	ret = dm_gpio_request(&desc, "som_type_detect");
+	if (ret) {
+		printf("%s: request GPIO2_27 failed ret = %d\n", __func__, ret);
+		return SOM_TYPE_UNKNOWN;
+	}
+
+	dm_gpio_set_dir_flags(&desc, GPIOD_IS_IN);
+	val = dm_gpio_get_value(&desc);
+
+	some_type = val ? SOM_TYPE_SMARC_MX95 : SOM_TYPE_DART_MX95;
+	return some_type;
+}
+#endif /* CONFIG_SPL_BUILD */
 
 static int imx9_scmi_power_domain_enable(u32 domain, bool enable)
 {
@@ -137,11 +217,17 @@ void netc_init(void)
 
 	set_clk_netc(ENET_125MHZ);
 
-	netc_phy_rst("GPIO5_16", "ENET1_RST_B");
-	/* Reset the ethernet phy only if exists */
-	if (eeprom.features & VAR_EEPROM_F_ETH)
-		netc_phy_rst("i2c8_io@21_0", "ENET2_RST_B");
-	netc_phy_rst("i2c3_io@22_5", "ETH10G_SEL");
+	if (of_machine_is_compatible("variscite,imx95-var-dart")) {
+		netc_phy_rst("GPIO5_16", "ENET1_RST_B");
+		/* Reset the ethernet phy only if exists */
+		if (eeprom.features & VAR_EEPROM_F_ETH)
+			netc_phy_rst("i2c8_io@21_0", "ENET2_RST_B");
+		netc_phy_rst("i2c3_io@22_5", "ETH10G_SEL");
+	} else {
+		netc_phy_rst("i2c8_io@20_6", "ENET1_RST_B");
+		netc_phy_rst("i2c8_io@20_7", "ENET2_RST_B");
+		netc_phy_rst("i2c4_io@21_5", "ETH10G_SEL");
+	}
 }
 
 #if CONFIG_IS_ENABLED(NET)
@@ -210,18 +296,30 @@ int board_late_init(void)
 	/* SoM Rev and Board name ENV */
 	snprintf(som_rev, CARRIER_REV_LEN, "%ld.%ld", SOMREV_MAJOR(ep->somrev), SOMREV_MINOR(ep->somrev));
 	env_set("som_rev", som_rev);
-	if (SOMREV_MAJOR(ep->somrev) == 2)
-		env_set("board_name", "DART-MX95_V2");
-	else
-		env_set("board_name", "DART-MX95");
+	if (of_machine_is_compatible("variscite,imx95-var-smarc")) {
+		env_set("board_name", "VAR-SMARC-MX95");
+	} else { /* imx95-var-dart */
+		if (SOMREV_MAJOR(ep->somrev) == 2)
+			env_set("board_name", "DART-MX95_V2");
+		else
+			env_set("board_name", "DART-MX95");
+	}
 
 	/* Carrier Rev ENV */
 	var_carrier_eeprom_read(CARRIER_EEPROM_I2C_NAME, CARRIER_EEPROM_ADDR, &carrier_eeprom);
-	var_carrier_eeprom_get_revision(&carrier_eeprom, carrier_rev, sizeof(carrier_rev), VAR_DART);
+	if (of_machine_is_compatible("variscite,imx95-var-smarc"))
+		var_carrier_eeprom_get_revision(&carrier_eeprom, carrier_rev, sizeof(carrier_rev), VAR_SMARC);
+	else
+		var_carrier_eeprom_get_revision(&carrier_eeprom, carrier_rev, sizeof(carrier_rev), VAR_DART);
+
 	env_set("carrier_rev", carrier_rev);
 
-	if (var_carrier_eeprom_get_name(&carrier_eeprom, carrier_name, VAR_DART) > 0)
-		env_set("carrier_name", carrier_name);
+	if (!strncmp(carrier_rev, "sonata", 6))
+		env_set("carrier_name", "sonata");
+	else if (!strncmp(carrier_rev, "echo", 4))
+		env_set("carrier_name", "echo");
+	else
+		env_set("carrier_name", "undefined");
 
 	/* To avoid U-Boot crash running Cortex M7 demos */
 	if (m7_is_powered == false) {
@@ -481,16 +579,28 @@ static int board_som_tpm_fdt_fixup(void *fdt_blob)
 int board_fix_fdt(void *fdt)
 {
 	struct var_eeprom *ep = VAR_EEPROM_DATA;
-	if (htons(ep->magic) == VAR_DART_EEPROM_MAGIC) {
+	u16 magic = htons(ep->magic);
+
+	switch (magic) {
+	case VAR_DART_EEPROM_MAGIC:
 		if (SOMREV_MAJOR(ep->somrev) == 2) {
 			board_v2_fdt_fixup(fdt);
+
 			if (ep->features & VAR_EEPROM_F_TPM)
 				board_som_tpm_fdt_fixup(fdt);
 		}
-	} else {
-		printf("%s: Invalid EEPROM magic 0x%hx, expected 0x%hx\n", __func__,
-			   htons(ep->magic), VAR_DART_EEPROM_MAGIC);
+		break;
+
+	case VAR_SMARC_EEPROM_MAGIC:
+		break;
+
+	default:
+		printf("%s: Invalid EEPROM magic 0x%hx, expected 0x%hx or 0x%hx\n",
+		       __func__, magic, VAR_DART_EEPROM_MAGIC,
+		       VAR_SMARC_EEPROM_MAGIC);
+		break;
 	}
+
 	/* Remove nodes based on fuses. */
 	return board_fix_fdt_fuse(fdt);
 }

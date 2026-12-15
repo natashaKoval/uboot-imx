@@ -17,6 +17,7 @@
 #include <asm/mach-imx/qb.h>
 #include <asm/gpio.h>
 #include <linux/delay.h>
+#include "imx95_var_dart.h"
 
 #include "../common/imx9_eeprom.h"
 
@@ -74,6 +75,24 @@ void spl_board_init(void)
 	if (ret)
 		printf("Failed to read EEPROM header: %d\n", ret);
 }
+
+#ifdef CONFIG_SPL_LOAD_FIT
+int board_fit_config_name_match(const char *name)
+{
+	enum var_imx95_som_type som_type = var_detect_som_type();
+
+	if (som_type == SOM_TYPE_SMARC_MX95) {
+		if (!strcmp(name, "imx95-var-smarc-echo"))
+			return 0;
+	} else {
+		/* Default to DART-MX95 */
+		if (!strcmp(name, "imx95-var-dart-sonataboard"))
+			return 0;
+	}
+
+	return -1;
+}
+#endif
 
 void board_init_f(ulong dummy)
 {
