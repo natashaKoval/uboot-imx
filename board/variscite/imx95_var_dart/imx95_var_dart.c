@@ -22,10 +22,6 @@
 #include <dm/uclass.h>
 #include <dm/uclass-internal.h>
 #include <dt-bindings/gpio/gpio.h>
-#include <dm.h>
-#include <scmi_agent.h>
-#include <scmi_protocols.h>
-#include <asm-generic/gpio.h>
 #include "imx95_var_dart.h"
 
 #include "../common/imx9_eeprom.h"
@@ -66,78 +62,48 @@ struct efi_capsule_update_info update_info = {
 };
 #endif /* EFI_HAVE_CAPSULE_SUPPORT */
 
-#ifdef CONFIG_SPL_BUILD
-#define PINCTRL_TYPE_MUX         192
-#define PINCTRL_TYPE_CONFIG      193
-#define PINCTRL_NUM_CFGS_SHIFT   2
-
-#define SOM_TYPE_DETECT_PAD_CTRL 0x31e
-
-static int board_scmi_gpio_pinconf_set(u32 mux_ofs, u32 mux_mode, u32 config_val)
-{
-	struct udevice *dev;
-	struct scmi_msg msg;
-	struct scmi_pinctrl_config_set_out out;
-	struct scmi_pinctrl_config_set_in in = {
-		.identifier = mux_ofs / 4,
-		.function_id = 0xFFFFFFFF,
-		.attributes = (2 << PINCTRL_NUM_CFGS_SHIFT),
-		.configs = {
-			{ .type = PINCTRL_TYPE_MUX,    .val = mux_mode },
-			{ .type = PINCTRL_TYPE_CONFIG, .val = config_val },
-		},
-	};
-	int ret;
-
-	ret = uclass_get_device_by_name(UCLASS_PINCTRL, "protocol@19", &dev);
-	if (ret)
-		return ret;
-
-	msg = SCMI_MSG_IN(SCMI_PROTOCOL_ID_PINCTRL,
-			  SCMI_MSG_PINCTRL_CONFIG_SET, in, out);
-
-	ret = devm_scmi_process_msg(dev, &msg);
-	if (ret)
-		return ret;
-
-	return scmi_to_linux_errno(out.status);
-}
-
+#if defined(CONFIG_MULTI_DTB_FIT) && !defined(CONFIG_SPL_BUILD)
+/*
+ * Port Data Input (PDIR) register address at offset 0x50
+ * on GPIO2 base address 0x43810000
+ */
+#define GPIO2_PDIR	0x43810050
+#define GPIO2_IO27	BIT(27)
 enum var_imx95_som_type var_detect_som_type(void)
 {
 	static enum var_imx95_som_type some_type = SOM_TYPE_UNKNOWN;
-	struct gpio_desc desc;
-	int ret, val;
+	u32 val;
 
 	if (some_type != SOM_TYPE_UNKNOWN)
 		return some_type;
 
-	/* SW_MUX_CTL_PAD_GPIO_IO27 at offset 0x7C, MUX_MODE = 0 for GPIO2_IO27 */
-	ret = board_scmi_gpio_pinconf_set(0x7C, 0, SOM_TYPE_DETECT_PAD_CTRL);
-	if (ret) {
-		printf("%s: SCMI pinconf failed for GPIO_IO27 ret = %d\n", __func__, ret);
-		return SOM_TYPE_UNKNOWN;
-	}
-
-	ret = dm_gpio_lookup_name("GPIO2_27", &desc);
-	if (ret) {
-		printf("%s: lookup GPIO2_27 failed ret = %d\n", __func__, ret);
-		return SOM_TYPE_UNKNOWN;
-	}
-
-	ret = dm_gpio_request(&desc, "som_type_detect");
-	if (ret) {
-		printf("%s: request GPIO2_27 failed ret = %d\n", __func__, ret);
-		return SOM_TYPE_UNKNOWN;
-	}
-
-	dm_gpio_set_dir_flags(&desc, GPIOD_IS_IN);
-	val = dm_gpio_get_value(&desc);
+	/*
+	 * By default, SW_MUX_CTL_PAD_GPIO_IO27 register resets to ALT0 (GPIO2_IO_BIT27)
+	 * and PDDR resets to input (0). The line has an external PU on SMARC SoM.
+	 */
+	val = (readl(GPIO2_PDIR) & GPIO2_IO27) ? 1 : 0;
 
 	some_type = val ? SOM_TYPE_SMARC_MX95 : SOM_TYPE_DART_MX95;
+
 	return some_type;
 }
-#endif /* CONFIG_SPL_BUILD */
+
+int board_fit_config_name_match(const char *name)
+{
+	enum var_imx95_som_type som_type = var_detect_som_type();
+
+	if (som_type == SOM_TYPE_SMARC_MX95) {
+		if (!strcmp(name, "imx95-var-smarc-echo"))
+			return 0;
+	} else {
+		/* Default to DART-MX95 */
+		if (!strcmp(name, "imx95-var-dart-sonataboard"))
+			return 0;
+	}
+
+	return -1;
+}
+#endif /* CONFIG_MULTI_DTB_FIT */
 
 static int imx9_scmi_power_domain_enable(u32 domain, bool enable)
 {
